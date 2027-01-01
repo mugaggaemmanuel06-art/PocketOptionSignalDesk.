@@ -20,6 +20,7 @@ import java.util.Date
 import java.util.Locale
 import java.net.HttpURLConnection
 import java.net.URL
+import org.json.JSONObject
 
 private const val BACKEND_BASE_URL = "https://pocketdesk-backend.onrender.com"
 
@@ -47,6 +48,36 @@ private fun backendGet(path: String, token: String, callback: (String) -> Unit) 
         }
         Handler(Looper.getMainLooper()).post { callback(result) }
     }.start()
+}
+
+private fun parseCandleCloses(response: String): Pair<List<Double>, String> {
+    val body = response.substringAfter("\\n", "")
+    if (!response.startsWith("HTTP 200") || body.isBlank()) {
+        return emptyList<Double>() to "The backend did not return a successful candle response."
+    }
+    return try {
+        val root = JSONObject(body)
+        val candles = root.optJSONArray("candles")
+            ?: return emptyList<Double>() to "The response did not contain a candles array."
+        val closes = mutableListOf<Double>()
+        for (index in 0 until candles.length()) {
+            val candle = candles.optJSONObject(index) ?: continue
+            val keys = listOf("close", "c", "close_price", "closePrice", "bid_close")
+            val close = keys.firstNotNullOfOrNull { key ->
+                if (candle.has(key) && !candle.isNull(key)) {
+                    candle.optDouble(key, Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                } else null
+            }
+            if (close != null) closes.add(close)
+        }
+        closes to if (closes.isEmpty()) {
+            "Received ${candles.length()} candle records, but no recognised closing-price field was found. The response needs schema verification."
+        } else {
+            "Received ${closes.size} valid closing prices, oldest to newest."
+        }
+    } catch (error: Exception) {
+        emptyList<Double>() to "Could not read the candle JSON: ${error.message ?: "invalid response"}"
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -93,6 +124,8 @@ fun SignalDeskV21() {
     var backendStatus by remember { mutableStateOf("Not tested") }
     var accountResponse by remember { mutableStateOf("") }
     var candleResponse by remember { mutableStateOf("") }
+    var candleSummary by remember { mutableStateOf("No candle data loaded yet.") }
+    var candleCount by remember { mutableIntStateOf(0) }
     val records = remember { mutableStateListOf<SignalRecord>().apply { addAll(loadSignalRecords(context)) } }
     val canSave = result.startsWith("CALL candidate") || result.startsWith("PUT candidate")
     val wins = records.count { it.outcome == "WIN" }
@@ -106,7 +139,7 @@ fun SignalDeskV21() {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("POCKET OPTION SIGNAL DESK", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text("Version 2.2", style = MaterialTheme.typography.headlineLarge)
+        Text("Version 2.3", style = MaterialTheme.typography.headlineLarge)
         Text("Offline signal journal • Demo-first testing")
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
@@ -150,18 +183,44 @@ fun SignalDeskV21() {
                 }
                 OutlinedButton(
                     onClick = {
-                        backendBusy = true
-                        backendStatus = "Downloading EURUSD M1 candles…"
-                        candleResponse = ""
-                        backendGet("/api/candles?instrument=EURUSD&count=30", appToken) { response ->
-                            backendBusy = false
-                            candleResponse = response
-                            backendStatus = if (response.startsWith("HTTP 200")) "Account and candle request successful" else "Candle request needs attention"
+                        val instrument = pair.trim().uppercase(Locale.US).replace("/", "")
+                        if (instrument.isBlank()) {
+                            backendStatus = "Enter an Exness instrument symbol first"
+                        } else {
+                            backendBusy = true
+                            backendStatus = "Downloading $instrument M1 candles…"
+                            candleResponse = ""
+                            candleSummary = "Request in progress…"
+                            candleCount = 0
+                            backendGet("/api/candles?instrument=$instrument&count=30", appToken) { response ->
+                                backendBusy = false
+                                candleResponse = response
+                                val parsed = parseCandleCloses(response)
+                                candleCount = parsed.first.size
+                                candleSummary = parsed.second
+                                if (parsed.first.size >= 30) {
+                                    closes = parsed.first.joinToString(",") { String.format(Locale.US, "%.5f", it) }
+                                    val analysis = analyze(parsed.first, instrument)
+                                    result = analysis.first
+                                    detail = analysis.second + "\\nSource: Exness M1 historical candles."
+                                    backendStatus = "$instrument: ${parsed.first.size} candles loaded; signal calculated"
+                                } else {
+                                    backendStatus = if (response.startsWith("HTTP 200")) {
+                                        "$instrument candle response received, but insufficient recognised closing prices"
+                                    } else {
+                                        "Candle request needs attention"
+                                    }
+                                    result = "WAIT"
+                                    detail = "Automatic analysis requires at least 30 valid Exness candle closing prices. $candleSummary"
+                                }
+                            }
                         }
                     },
                     enabled = appToken.isNotBlank() && !backendBusy,
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("2. FETCH 30 EURUSD M1 CANDLES") }
+                ) { Text("2. FETCH & ANALYZE 30 M1 CANDLES") }
+                Text("CANDLES LOADED: $candleCount / 30", style = MaterialTheme.typography.titleSmall)
+                Text(candleSummary, style = MaterialTheme.typography.bodySmall)
                 if (candleResponse.isNotBlank()) {
                     Text("CANDLE RESPONSE", style = MaterialTheme.typography.labelLarge)
                     Text(candleResponse.take(5000), style = MaterialTheme.typography.bodySmall)
@@ -194,7 +253,7 @@ fun SignalDeskV21() {
                     onValueChange = { closes = it },
                     modifier = Modifier.fillMaxWidth().height(150.dp),
                     label = { Text("Closing prices (oldest to newest)") },
-                    placeholder = { Text("Paste at least 30 prices, separated by commas") }
+                    placeholder = { Text("Automatic Exness candle loading is above. You can also paste 30+ prices manually.") }
                 )
                 Button(
                     onClick = {
@@ -299,7 +358,7 @@ fun SignalDeskV21() {
                 Text("• Exness account balance and positions")
                 Text("• Push notifications")
                 Text("• Order placement or automatic trading")
-                Text("These require a secure backend and approved API access. Never paste your Exness password, API secret, or private signing key into this app or GitHub.")
+                Text("Live streaming, balance/positions, notifications and order placement are not implemented in this version. Historical candle retrieval is tested separately above. No orders can be placed. Never paste your Exness password, API secret, or private signing key into this app or GitHub.")
             }
         }
 
