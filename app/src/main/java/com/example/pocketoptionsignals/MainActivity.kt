@@ -60,14 +60,29 @@ private fun parseCandleCloses(response: String): Pair<List<Double>, String> {
         val candles = root.optJSONArray("candles")
             ?: return emptyList<Double>() to "The response did not contain a candles array."
         val closes = mutableListOf<Double>()
+        fun readPositiveNumber(value: org.json.JSONObject?, key: String): Double? {
+            if (value == null || !value.has(key) || value.isNull(key)) return null
+            val raw = value.opt(key)
+            val number = when (raw) {
+                is Number -> raw.toDouble()
+                is String -> raw.trim().toDoubleOrNull() ?: Double.NaN
+                else -> Double.NaN
+            }
+            return number.takeIf { it.isFinite() && it > 0.0 }
+        }
         for (index in 0 until candles.length()) {
             val candle = candles.optJSONObject(index) ?: continue
-            val keys = listOf("close", "c", "close_price", "closePrice", "bid_close")
-            val close = keys.firstNotNullOfOrNull { key ->
-                if (candle.has(key) && !candle.isNull(key)) {
-                    candle.optDouble(key, Double.NaN).takeIf { it.isFinite() && it > 0.0 }
-                } else null
-            }
+            // Exness returns either a single-price candle with top-level OHLC,
+            // or a bid/ask candle with nested bid and ask OHLC objects.
+            val bid = candle.optJSONObject("bid")
+            val ask = candle.optJSONObject("ask")
+            val close = readPositiveNumber(candle, "close")
+                ?: readPositiveNumber(candle, "c")
+                ?: readPositiveNumber(candle, "close_price")
+                ?: readPositiveNumber(candle, "closePrice")
+                ?: readPositiveNumber(candle, "bid_close")
+                ?: readPositiveNumber(bid, "close")
+                ?: readPositiveNumber(ask, "close")
             if (close != null) closes.add(close)
         }
         closes to if (closes.isEmpty()) {
