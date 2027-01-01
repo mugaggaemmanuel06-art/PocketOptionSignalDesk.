@@ -184,6 +184,10 @@ fun SignalDeskV21() {
     var candleBars by remember { mutableStateOf<List<CandleBar>>(emptyList()) }
     var autoRefreshEnabled by remember { mutableStateOf(false) }
     var lastCandleRefresh by remember { mutableLongStateOf(0L) }
+    var lastSuccessfulCandleRefresh by remember { mutableLongStateOf(0L) }
+    var lastCandleError by remember { mutableStateOf("") }
+    var candleDataStatus by remember { mutableStateOf("Waiting for the first successful candle fetch.") }
+    var lastCandleSignature by remember { mutableStateOf("") }
     val records = remember { mutableStateListOf<SignalRecord>().apply { addAll(loadSignalRecords(context)) } }
     val canSave = result.startsWith("CALL candidate") || result.startsWith("PUT candidate")
     val wins = records.count { it.outcome == "WIN" }
@@ -200,31 +204,51 @@ fun SignalDeskV21() {
             backendBusy = true
             backendStatus = "Downloading $instrument M1 candles…"
             candleResponse = ""
+            lastCandleError = ""
             candleSummary = "Refresh in progress…"
+            lastCandleRefresh = System.currentTimeMillis()
             backendGet("/api/candles?instrument=$instrument&count=30", appToken) { response ->
                 backendBusy = false
                 candleResponse = response
                 val parsed = parseCandles(response)
-                candleBars = parsed.first
-                candleCount = parsed.first.size
-                candleSummary = parsed.second
-                lastCandleRefresh = System.currentTimeMillis()
                 if (parsed.first.size >= 30) {
-                    val closePrices = parsed.first.map { it.close }
+                    val newBars = parsed.first
+                    val signature = newBars.joinToString("|") { "${it.time}:${it.open}:${it.high}:${it.low}:${it.close}" }
+                    val changed = lastCandleSignature.isBlank() || signature != lastCandleSignature
+                    candleBars = newBars
+                    candleCount = newBars.size
+                    candleSummary = parsed.second
+                    lastSuccessfulCandleRefresh = System.currentTimeMillis()
+                    lastCandleSignature = signature
+                    candleDataStatus = if (changed) {
+                        "New candle data received."
+                    } else {
+                        "No new candle data. The market may be closed or the data feed has not changed."
+                    }
+                    val closePrices = newBars.map { it.close }
                     closes = closePrices.joinToString(",") { String.format(Locale.US, "%.5f", it) }
                     val analysis = analyze(closePrices, instrument)
                     result = analysis.first
                     detail = analysis.second + "\\nSource: Exness M1 historical candles; refreshed automatically every 60 seconds when enabled."
-                    backendStatus = "$instrument: ${parsed.first.size} candles loaded; signal calculated"
+                    backendStatus = "$instrument: ${newBars.size} candles loaded; signal calculated"
                     autoRefreshEnabled = true
                 } else {
-                    backendStatus = if (response.startsWith("HTTP 200")) {
-                        "$instrument candle response received, but insufficient recognised closing prices"
+                    lastCandleError = if (response.startsWith("Connection error:")) {
+                        response.substringAfter("Connection error:").trim()
+                    } else if (response.startsWith("HTTP ")) {
+                        response.substringBefore("\\n") + " — candle request failed"
                     } else {
-                        "Candle refresh needs attention"
+                        parsed.second
                     }
+                    candleDataStatus = "Refresh failed. Previous successful candle data, if any, is being kept."
+                    candleSummary = if (candleBars.size >= 30) {
+                        "Last successful data retained: ${candleBars.size} candles. Latest request failed."
+                    } else {
+                        parsed.second
+                    }
+                    backendStatus = "Candle refresh needs attention"
                     result = "WAIT"
-                    detail = "Automatic analysis requires at least 30 valid Exness candle closing prices. $candleSummary"
+                    detail = "Automatic analysis requires a successful response containing at least 30 valid Exness candles. $lastCandleError"
                 }
             }
         }
@@ -244,7 +268,7 @@ fun SignalDeskV21() {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("POCKET OPTION SIGNAL DESK", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text("Version 2.5", style = MaterialTheme.typography.headlineLarge)
+        Text("Version 2.6", style = MaterialTheme.typography.headlineLarge)
         Text("Offline signal journal • Demo-first testing")
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
@@ -297,13 +321,23 @@ fun SignalDeskV21() {
                     modifier = Modifier.fillMaxWidth()
                 ) { Text(if (autoRefreshEnabled) "STOP AUTO REFRESH" else "START AUTO REFRESH") }
                 Text(
-                    if (lastCandleRefresh == 0L) "Automatic refresh: not started"
-                    else "Last candle request: " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastCandleRefresh)) +
-                        if (autoRefreshEnabled) " • refresh interval: 60 seconds" else " • auto refresh paused",
+                    if (lastCandleRefresh == 0L) "Last request: not yet attempted"
+                    else "Last request attempt: " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastCandleRefresh)),
                     style = MaterialTheme.typography.bodySmall
                 )
+                Text(
+                    if (lastSuccessfulCandleRefresh == 0L) "Last successful refresh: none yet"
+                    else "Last successful refresh: " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastSuccessfulCandleRefresh)),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(if (autoRefreshEnabled) "Auto refresh: ON • every 60 seconds" else "Auto refresh: OFF", style = MaterialTheme.typography.bodySmall)
                 Text("CANDLES LOADED: $candleCount / 30", style = MaterialTheme.typography.titleSmall)
                 Text(candleSummary, style = MaterialTheme.typography.bodySmall)
+                Text("DATA CHANGE STATUS: $candleDataStatus", style = MaterialTheme.typography.bodySmall)
+                if (lastCandleError.isNotBlank()) {
+                    Text("LAST ERROR: $lastCandleError", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Text("Check your internet connection and backend availability, then tap FETCH & ANALYZE to retry.", style = MaterialTheme.typography.bodySmall)
+                }
                 if (candleBars.isNotEmpty()) {
                     HorizontalDivider()
                     Text("EURUSD M1 CANDLE CHART", style = MaterialTheme.typography.titleSmall)
