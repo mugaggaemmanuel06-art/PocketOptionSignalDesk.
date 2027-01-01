@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -73,7 +74,7 @@ def signed_get_headers(path_with_query: str) -> dict:
 def require_app_access(token: str | None) -> None:
     if not APP_ACCESS_TOKEN:
         raise HTTPException(status_code=503, detail="Backend app access is not configured")
-    if not token or not hashlib.sha256(token.encode()).digest() == hashlib.sha256(APP_ACCESS_TOKEN.encode()).digest():
+    if not token or not hmac.compare_digest(token, APP_ACCESS_TOKEN):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 def exness_configured() -> bool:
