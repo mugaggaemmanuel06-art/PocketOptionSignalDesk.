@@ -7,6 +7,10 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -50,51 +54,59 @@ private fun backendGet(path: String, token: String, callback: (String) -> Unit) 
     }.start()
 }
 
-private fun parseCandleCloses(response: String): Pair<List<Double>, String> {
+private data class CandleBar(val time: String, val open: Double, val high: Double, val low: Double, val close: Double)
+
+private fun parseCandles(response: String): Pair<List<CandleBar>, String> {
     val body = response.substringAfter("\\n", "")
-    if (!response.startsWith("HTTP 200") || body.isBlank()) {
-        return emptyList<Double>() to "The backend did not return a successful candle response."
-    }
+    if (!response.startsWith("HTTP 200") || body.isBlank()) return emptyList<CandleBar>() to "The backend did not return a successful candle response."
     return try {
         val root = JSONObject(body)
-        val candles = root.optJSONArray("candles")
-            ?: return emptyList<Double>() to "The response did not contain a candles array."
-        val closes = mutableListOf<Double>()
-        fun readPositiveNumber(value: org.json.JSONObject?, key: String): Double? {
-            if (value == null || !value.has(key) || value.isNull(key)) return null
-            val raw = value.opt(key)
-            val number = when (raw) {
-                is Number -> raw.toDouble()
-                is String -> raw.trim().toDoubleOrNull() ?: Double.NaN
-                else -> Double.NaN
+        val candles = root.optJSONArray("candles") ?: return emptyList<CandleBar>() to "The response did not contain a candles array."
+        val parsed = mutableListOf<CandleBar>()
+        fun number(obj: JSONObject?, key: String): Double? {
+            if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+            val raw = obj.opt(key)
+            val value = when (raw) { is Number -> raw.toDouble(); is String -> raw.trim().toDoubleOrNull() ?: Double.NaN; else -> Double.NaN }
+            return value.takeIf { it.isFinite() && it > 0.0 }
+        }
+        for (i in 0 until candles.length()) {
+            val c = candles.optJSONObject(i) ?: continue
+            val bid = c.optJSONObject("bid"); val ask = c.optJSONObject("ask")
+            val nested = bid ?: ask
+            val o = number(c, "open") ?: number(c, "o") ?: number(nested, "open") ?: number(nested, "o")
+            val h = number(c, "high") ?: number(c, "h") ?: number(nested, "high") ?: number(nested, "h")
+            val l = number(c, "low") ?: number(c, "l") ?: number(nested, "low") ?: number(nested, "l")
+            val cl = number(c, "close") ?: number(c, "c") ?: number(c, "close_price") ?: number(c, "closePrice") ?: number(c, "bid_close") ?: number(bid, "close") ?: number(bid, "c") ?: number(ask, "close") ?: number(ask, "c")
+            if (o != null && h != null && l != null && cl != null && h >= maxOf(o, cl, l) && l <= minOf(o, cl, h)) {
+                val time = c.optString("time", c.optString("timestamp", c.optString("open_time", "")))
+                parsed.add(CandleBar(time, o, h, l, cl))
             }
-            return number.takeIf { it.isFinite() && it > 0.0 }
         }
-        for (index in 0 until candles.length()) {
-            val candle = candles.optJSONObject(index) ?: continue
-            // Exness returns either a single-price candle with top-level OHLC,
-            // or a bid/ask candle with nested bid and ask OHLC objects.
-            val bid = candle.optJSONObject("bid")
-            val ask = candle.optJSONObject("ask")
-            val close = readPositiveNumber(candle, "close")
-                ?: readPositiveNumber(candle, "c")
-                ?: readPositiveNumber(candle, "close_price")
-                ?: readPositiveNumber(candle, "closePrice")
-                ?: readPositiveNumber(candle, "bid_close")
-                ?: readPositiveNumber(bid, "close")
-                ?: readPositiveNumber(ask, "close")
-            if (close != null) closes.add(close)
-        }
-        closes to if (closes.isEmpty()) {
-            "Received ${candles.length()} candle records, but no recognised closing-price field was found. The response needs schema verification."
-        } else {
-            "Received ${closes.size} valid closing prices, oldest to newest."
-        }
-    } catch (error: Exception) {
-        emptyList<Double>() to "Could not read the candle JSON: ${error.message ?: "invalid response"}"
-    }
+        parsed to if (parsed.isEmpty()) "Received ${candles.length()} records, but complete valid OHLC values were not recognised." else "Received ${parsed.size} complete OHLC candles, oldest to newest."
+    } catch (e: Exception) { emptyList<CandleBar>() to "Could not read candle JSON: ${e.message ?: "invalid response"}" }
 }
 
+@Composable
+private fun CandleChart(candles: List<CandleBar>) {
+    if (candles.isEmpty()) return
+    val low = candles.minOf { it.low }; val high = candles.maxOf { it.high }
+    val span = (high - low).takeIf { it > 0.0 } ?: 0.00001
+    Canvas(Modifier.fillMaxWidth().height(220.dp)) {
+        val left = 8.dp.toPx(); val right = size.width - 8.dp.toPx()
+        val top = 10.dp.toPx(); val bottom = size.height - 10.dp.toPx()
+        val plotH = bottom - top; val step = (right - left) / candles.size
+        repeat(5) { i -> val y = top + plotH * i / 4f; drawLine(Color.LightGray.copy(alpha = 0.45f), Offset(left, y), Offset(right, y), 1.dp.toPx()) }
+        candles.forEachIndexed { i, c ->
+            val x = left + step * (i + 0.5f)
+            fun y(price: Double) = bottom - (((price - low) / span).toFloat() * plotH)
+            val color = if (c.close >= c.open) Color(0xFF16A36A) else Color(0xFFE05252)
+            drawLine(color, Offset(x, y(c.high)), Offset(x, y(c.low)), 1.4.dp.toPx())
+            val oy = y(c.open); val cy = y(c.close); val bodyTop = minOf(oy, cy)
+            val bodyHeight = maxOf(kotlin.math.abs(cy - oy), 2.dp.toPx())
+            drawRect(color, Offset(x - maxOf(step * 0.62f, 2.dp.toPx()) / 2f, bodyTop), Size(maxOf(step * 0.62f, 2.dp.toPx()), bodyHeight))
+        }
+    }
+}
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -141,6 +153,7 @@ fun SignalDeskV21() {
     var candleResponse by remember { mutableStateOf("") }
     var candleSummary by remember { mutableStateOf("No candle data loaded yet.") }
     var candleCount by remember { mutableIntStateOf(0) }
+    var candleBars by remember { mutableStateOf<List<CandleBar>>(emptyList()) }
     val records = remember { mutableStateListOf<SignalRecord>().apply { addAll(loadSignalRecords(context)) } }
     val canSave = result.startsWith("CALL candidate") || result.startsWith("PUT candidate")
     val wins = records.count { it.outcome == "WIN" }
@@ -207,15 +220,18 @@ fun SignalDeskV21() {
                             candleResponse = ""
                             candleSummary = "Request in progress…"
                             candleCount = 0
+                            candleBars = emptyList()
                             backendGet("/api/candles?instrument=$instrument&count=30", appToken) { response ->
                                 backendBusy = false
                                 candleResponse = response
-                                val parsed = parseCandleCloses(response)
+                                val parsed = parseCandles(response)
+                                candleBars = parsed.first
                                 candleCount = parsed.first.size
                                 candleSummary = parsed.second
                                 if (parsed.first.size >= 30) {
-                                    closes = parsed.first.joinToString(",") { String.format(Locale.US, "%.5f", it) }
-                                    val analysis = analyze(parsed.first, instrument)
+                                    val closePrices = parsed.first.map { it.close }
+                                    closes = closePrices.joinToString(",") { String.format(Locale.US, "%.5f", it) }
+                                    val analysis = analyze(closePrices, instrument)
                                     result = analysis.first
                                     detail = analysis.second + "\\nSource: Exness M1 historical candles."
                                     backendStatus = "$instrument: ${parsed.first.size} candles loaded; signal calculated"
@@ -236,6 +252,14 @@ fun SignalDeskV21() {
                 ) { Text("2. FETCH & ANALYZE 30 M1 CANDLES") }
                 Text("CANDLES LOADED: $candleCount / 30", style = MaterialTheme.typography.titleSmall)
                 Text(candleSummary, style = MaterialTheme.typography.bodySmall)
+                if (candleBars.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text("EURUSD M1 CANDLE CHART", style = MaterialTheme.typography.titleSmall)
+                    Text("Latest ${candleBars.size} historical OHLC candles • oldest to newest", style = MaterialTheme.typography.bodySmall)
+                    CandleChart(candleBars)
+                    val latest = candleBars.last()
+                    Text(String.format(Locale.US, "Latest O: %.5f  H: %.5f  L: %.5f  C: %.5f", latest.open, latest.high, latest.low, latest.close), style = MaterialTheme.typography.bodySmall)
+                }
                 if (candleResponse.isNotBlank()) {
                     Text("CANDLE RESPONSE", style = MaterialTheme.typography.labelLarge)
                     Text(candleResponse.take(5000), style = MaterialTheme.typography.bodySmall)
