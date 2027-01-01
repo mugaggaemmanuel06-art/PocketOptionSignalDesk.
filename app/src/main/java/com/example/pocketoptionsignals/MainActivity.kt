@@ -1,5 +1,6 @@
 package com.example.pocketoptionsignals
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -9,44 +10,80 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { SignalDeskV2() } }
+        setContent { MaterialTheme { SignalDeskV21() } }
     }
 }
 
+data class SignalRecord(
+    val id: Long,
+    val pair: String,
+    val signal: String,
+    val outcome: String = "PENDING"
+)
+
+private fun loadSignalRecords(context: Context): List<SignalRecord> {
+    val raw = context.getSharedPreferences("signal_desk", Context.MODE_PRIVATE)
+        .getString("history", "") ?: ""
+    return raw.lineSequence().mapNotNull { line ->
+        val parts = line.split("|")
+        if (parts.size != 4) null else {
+            val id = parts[0].toLongOrNull()
+            if (id == null) null else SignalRecord(id, parts[1], parts[2], parts[3])
+        }
+    }.toList()
+}
+
+private fun saveSignalRecords(context: Context, records: List<SignalRecord>) {
+    val raw = records.joinToString("\n") { "${it.id}|${it.pair}|${it.signal}|${it.outcome}" }
+    context.getSharedPreferences("signal_desk", Context.MODE_PRIVATE)
+        .edit().putString("history", raw).apply()
+}
+
 @Composable
-fun SignalDeskV2() {
+fun SignalDeskV21() {
+    val context = LocalContext.current
     var pair by remember { mutableStateOf("EUR/USD") }
     var closes by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("WAIT") }
     var detail by remember { mutableStateOf("Enter 30 or more one-minute closing prices to test the analysis engine.") }
+    val records = remember { mutableStateListOf<SignalRecord>().apply { addAll(loadSignalRecords(context)) } }
+    val canSave = result.startsWith("CALL candidate") || result.startsWith("PUT candidate")
+    val wins = records.count { it.outcome == "WIN" }
+    val losses = records.count { it.outcome == "LOSS" }
+    val pending = records.count { it.outcome == "PENDING" }
+    val settled = wins + losses
+    val winRate = if (settled == 0) 0.0 else wins * 100.0 / settled
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("POCKET OPTION SIGNAL DESK", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text("Version 2.0", style = MaterialTheme.typography.headlineLarge)
-        Text("Market monitor • Signal analysis • Demo-first development")
+        Text("Version 2.1", style = MaterialTheme.typography.headlineLarge)
+        Text("Offline signal journal • Demo-first testing")
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("EXNESS CONNECTION", style = MaterialTheme.typography.titleMedium)
                 Text("STATUS: LIVE FEED NOT CONNECTED", color = MaterialTheme.colorScheme.error)
                 Text("ACCOUNT MODE: DEMO TESTING")
-                Text("Your app is not receiving live prices yet. A secure server connection to the Exness Trading API must be configured before live data or trading can work.")
+                Text("Your app is not receiving live prices yet. Cloud deployment is paused until billing is available. This version can still analyse prices you enter and save your test results on this phone.")
             }
         }
 
         Text("Market", style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(
             value = pair,
-            onValueChange = { pair = it.uppercase(Locale.US) },
+            onValueChange = { pair = it.uppercase(Locale.US).replace("|", "").take(20) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             label = { Text("Instrument (example: EURUSD)") },
@@ -77,7 +114,7 @@ fun SignalDeskV2() {
                             result = "WAIT"
                             detail = "Enter valid positive prices only. Separate each price with a comma or new line."
                         } else {
-                            val analysis = analyze(parsed)
+                            val analysis = analyze(parsed, pair)
                             result = analysis.first
                             detail = analysis.second
                         }
@@ -88,6 +125,71 @@ fun SignalDeskV2() {
                 Text("LATEST ANALYSIS", style = MaterialTheme.typography.labelLarge)
                 Text(result, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
                 Text(detail)
+                Button(
+                    onClick = {
+                        val record = SignalRecord(System.currentTimeMillis(), pair, result)
+                        records.add(0, record)
+                        saveSignalRecords(context, records)
+                    },
+                    enabled = canSave,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("SAVE SIGNAL TO JOURNAL") }
+                Text(
+                    "Only CALL and PUT candidates can be saved. WAIT results are not trade entries.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Card {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("DEMO PERFORMANCE JOURNAL", style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column { Text("Wins"); Text("$wins", style = MaterialTheme.typography.headlineSmall) }
+                    Column { Text("Losses"); Text("$losses", style = MaterialTheme.typography.headlineSmall) }
+                    Column { Text("Pending"); Text("$pending", style = MaterialTheme.typography.headlineSmall) }
+                }
+                Text("Settled outcomes: $settled")
+                Text("Recorded win rate: ${String.format(Locale.US, "%.1f", winRate)}%")
+                Text("This is a record of your manually marked results, not a prediction of future performance.")
+                HorizontalDivider()
+                if (records.isEmpty()) {
+                    Text("No saved signals yet. Analyse a price sample and save a CALL or PUT candidate.")
+                } else {
+                    records.take(30).forEach { record ->
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            val stamp = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(record.id))
+                            Text("${record.pair} • ${record.signal}", style = MaterialTheme.typography.titleSmall)
+                            Text("$stamp • Outcome: ${record.outcome}")
+                            if (record.outcome == "PENDING") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = {
+                                        val index = records.indexOfFirst { it.id == record.id }
+                                        if (index >= 0) {
+                                            records[index] = records[index].copy(outcome = "WIN")
+                                            saveSignalRecords(context, records)
+                                        }
+                                    }) { Text("Mark WIN") }
+                                    OutlinedButton(onClick = {
+                                        val index = records.indexOfFirst { it.id == record.id }
+                                        if (index >= 0) {
+                                            records[index] = records[index].copy(outcome = "LOSS")
+                                            saveSignalRecords(context, records)
+                                        }
+                                    }) { Text("Mark LOSS") }
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                    if (records.size > 30) {
+                        Text("Showing the latest 30 of ${records.size} saved signals.")
+                    }
+                }
             }
         }
 
@@ -96,7 +198,7 @@ fun SignalDeskV2() {
                 Text("RISK CONTROLS — DEMO", style = MaterialTheme.typography.titleMedium)
                 Text("Reference demo balance: $100")
                 Text("Maximum planned risk per test: 1% ($1)")
-                Text("No martingale. Pause testing after 2 consecutive losses. Record at least 100 demo outcomes.")
+                Text("No martingale. Pause testing after 2 consecutive losses. Aim to record at least 100 settled demo outcomes before evaluating the strategy.")
             }
         }
 
@@ -139,7 +241,7 @@ fun rsi(values: List<Double>, period: Int = 14): Double {
     return 100.0 - (100.0 / (1.0 + relativeStrength))
 }
 
-fun analyze(values: List<Double>): Pair<String, String> {
+fun analyze(values: List<Double>, pair: String = "Unknown"): Pair<String, String> {
     if (values.size < 30) return "WAIT" to "Not enough data: provide at least 30 valid closing prices."
     val fast = ema(values, 9)
     val slow = ema(values, 21)
@@ -153,7 +255,7 @@ fun analyze(values: List<Double>): Pair<String, String> {
     val explanation = String.format(
         Locale.US,
         "Pair: %s • Closes: %d • Last: %.5f\nEMA 9: %.5f • EMA 21: %.5f • RSI 14: %.1f\nThis experimental filter is not validated for profitability.",
-        last.toString(), values.size, last, fast, slow, momentum
+        pair, values.size, last, fast, slow, momentum
     )
     return signal to explanation
 }
