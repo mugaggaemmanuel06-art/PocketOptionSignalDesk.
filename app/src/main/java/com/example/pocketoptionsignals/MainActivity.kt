@@ -182,6 +182,8 @@ fun SignalDeskV21() {
     var candleSummary by remember { mutableStateOf("No candle data loaded yet.") }
     var candleCount by remember { mutableIntStateOf(0) }
     var candleBars by remember { mutableStateOf<List<CandleBar>>(emptyList()) }
+    var autoRefreshEnabled by remember { mutableStateOf(false) }
+    var lastCandleRefresh by remember { mutableLongStateOf(0L) }
     val records = remember { mutableStateListOf<SignalRecord>().apply { addAll(loadSignalRecords(context)) } }
     val canSave = result.startsWith("CALL candidate") || result.startsWith("PUT candidate")
     val wins = records.count { it.outcome == "WIN" }
@@ -189,6 +191,53 @@ fun SignalDeskV21() {
     val pending = records.count { it.outcome == "PENDING" }
     val settled = wins + losses
     val winRate = if (settled == 0) 0.0 else wins * 100.0 / settled
+
+    val requestCandles: () -> Unit = {
+        val instrument = pair.trim().uppercase(Locale.US).replace("/", "")
+        if (instrument.isBlank()) {
+            backendStatus = "Enter an Exness instrument symbol first"
+        } else if (!backendBusy && appToken.isNotBlank()) {
+            backendBusy = true
+            backendStatus = "Downloading $instrument M1 candles…"
+            candleResponse = ""
+            candleSummary = "Refresh in progress…"
+            backendGet("/api/candles?instrument=$instrument&count=30", appToken) { response ->
+                backendBusy = false
+                candleResponse = response
+                val parsed = parseCandles(response)
+                candleBars = parsed.first
+                candleCount = parsed.first.size
+                candleSummary = parsed.second
+                lastCandleRefresh = System.currentTimeMillis()
+                if (parsed.first.size >= 30) {
+                    val closePrices = parsed.first.map { it.close }
+                    closes = closePrices.joinToString(",") { String.format(Locale.US, "%.5f", it) }
+                    val analysis = analyze(closePrices, instrument)
+                    result = analysis.first
+                    detail = analysis.second + "\\nSource: Exness M1 historical candles; refreshed automatically every 60 seconds when enabled."
+                    backendStatus = "$instrument: ${parsed.first.size} candles loaded; signal calculated"
+                    autoRefreshEnabled = true
+                } else {
+                    backendStatus = if (response.startsWith("HTTP 200")) {
+                        "$instrument candle response received, but insufficient recognised closing prices"
+                    } else {
+                        "Candle refresh needs attention"
+                    }
+                    result = "WAIT"
+                    detail = "Automatic analysis requires at least 30 valid Exness candle closing prices. $candleSummary"
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(autoRefreshEnabled, appToken, pair, backendBusy) {
+        if (autoRefreshEnabled && appToken.isNotBlank()) {
+            while (true) {
+                kotlinx.coroutines.delay(60_000)
+                if (!backendBusy) requestCandles()
+            }
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -238,46 +287,21 @@ fun SignalDeskV21() {
                     Text(accountResponse.take(2500), style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedButton(
-                    onClick = {
-                        val instrument = pair.trim().uppercase(Locale.US).replace("/", "")
-                        if (instrument.isBlank()) {
-                            backendStatus = "Enter an Exness instrument symbol first"
-                        } else {
-                            backendBusy = true
-                            backendStatus = "Downloading $instrument M1 candles…"
-                            candleResponse = ""
-                            candleSummary = "Request in progress…"
-                            candleCount = 0
-                            candleBars = emptyList()
-                            backendGet("/api/candles?instrument=$instrument&count=30", appToken) { response ->
-                                backendBusy = false
-                                candleResponse = response
-                                val parsed = parseCandles(response)
-                                candleBars = parsed.first
-                                candleCount = parsed.first.size
-                                candleSummary = parsed.second
-                                if (parsed.first.size >= 30) {
-                                    val closePrices = parsed.first.map { it.close }
-                                    closes = closePrices.joinToString(",") { String.format(Locale.US, "%.5f", it) }
-                                    val analysis = analyze(closePrices, instrument)
-                                    result = analysis.first
-                                    detail = analysis.second + "\\nSource: Exness M1 historical candles."
-                                    backendStatus = "$instrument: ${parsed.first.size} candles loaded; signal calculated"
-                                } else {
-                                    backendStatus = if (response.startsWith("HTTP 200")) {
-                                        "$instrument candle response received, but insufficient recognised closing prices"
-                                    } else {
-                                        "Candle request needs attention"
-                                    }
-                                    result = "WAIT"
-                                    detail = "Automatic analysis requires at least 30 valid Exness candle closing prices. $candleSummary"
-                                }
-                            }
-                        }
-                    },
+                    onClick = { requestCandles() },
                     enabled = appToken.isNotBlank() && !backendBusy,
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("2. FETCH & ANALYZE 30 M1 CANDLES") }
+                OutlinedButton(
+                    onClick = { autoRefreshEnabled = !autoRefreshEnabled },
+                    enabled = appToken.isNotBlank() && candleBars.size >= 30 && !backendBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (autoRefreshEnabled) "STOP AUTO REFRESH" else "START AUTO REFRESH") }
+                Text(
+                    if (lastCandleRefresh == 0L) "Automatic refresh: not started"
+                    else "Last candle request: " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastCandleRefresh)) +
+                        if (autoRefreshEnabled) " • refresh interval: 60 seconds" else " • auto refresh paused",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Text("CANDLES LOADED: $candleCount / 30", style = MaterialTheme.typography.titleSmall)
                 Text(candleSummary, style = MaterialTheme.typography.bodySmall)
                 if (candleBars.isNotEmpty()) {
