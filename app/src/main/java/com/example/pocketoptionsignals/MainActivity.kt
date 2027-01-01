@@ -37,10 +37,8 @@ fun SignalDeskV2() {
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("EXNESS CONNECTION", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistChip(onClick = {}, label = { Text("LIVE FEED: NOT CONNECTED") })
-                    AssistChip(onClick = {}, label = { Text("DEMO MODE") })
-                }
+                Text("STATUS: LIVE FEED NOT CONNECTED", color = MaterialTheme.colorScheme.error)
+                Text("ACCOUNT MODE: DEMO TESTING")
                 Text("Your app is not receiving live prices yet. A secure server connection to the Exness Trading API must be configured before live data or trading can work.")
             }
         }
