@@ -103,9 +103,37 @@ private fun CandleChart(candles: List<CandleBar>) {
             drawLine(color, Offset(x, y(c.high)), Offset(x, y(c.low)), 1.4.dp.toPx())
             val oy = y(c.open); val cy = y(c.close); val bodyTop = minOf(oy, cy)
             val bodyHeight = maxOf(kotlin.math.abs(cy - oy), 2.dp.toPx())
-            drawRect(color, Offset(x - maxOf(step * 0.62f, 2.dp.toPx()) / 2f, bodyTop), Size(maxOf(step * 0.62f, 2.dp.toPx()), bodyHeight))
+            val width = maxOf(step * 0.62f, 2.dp.toPx())
+            drawRect(color, Offset(x - width / 2f, bodyTop), Size(width, bodyHeight))
+        }
+        fun emaAt(index: Int, period: Int): Double? { if (index + 1 < period) return null; return ema(candles.take(index + 1).map { it.close }, period) }
+        for (i in 1 until candles.size) {
+            val x1 = left + step * (i - 0.5f); val x2 = left + step * (i + 0.5f)
+            val fast1 = emaAt(i - 1, 9); val fast2 = emaAt(i, 9)
+            if (fast1 != null && fast2 != null) drawLine(Color(0xFFFFB020), Offset(x1, bottom - (((fast1 - low) / span).toFloat() * plotH)), Offset(x2, bottom - (((fast2 - low) / span).toFloat() * plotH)), 2.dp.toPx())
+            val slow1 = emaAt(i - 1, 21); val slow2 = emaAt(i, 21)
+            if (slow1 != null && slow2 != null) drawLine(Color(0xFF4D8DFF), Offset(x1, bottom - (((slow1 - low) / span).toFloat() * plotH)), Offset(x2, bottom - (((slow2 - low) / span).toFloat() * plotH)), 2.dp.toPx())
         }
     }
+}
+
+@Composable
+private fun RsiChart(candles: List<CandleBar>) {
+    val values = candles.indices.map { index -> if (index < 14) null else rsi(candles.take(index + 1).map { it.close }, 14).takeIf { it.isFinite() } }
+    Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+        val left = 8.dp.toPx(); val right = size.width - 8.dp.toPx()
+        val top = 8.dp.toPx(); val bottom = size.height - 8.dp.toPx()
+        fun y(value: Double) = bottom - (value.toFloat() / 100f) * (bottom - top)
+        listOf(30.0, 50.0, 70.0).forEach { level -> val yy = y(level); drawLine(Color.LightGray.copy(alpha = 0.7f), Offset(left, yy), Offset(right, yy), 1.dp.toPx()) }
+        val valid = values.mapIndexedNotNull { index, value -> value?.let { index to it } }
+        for (i in 1 until valid.size) {
+            val (ix1, v1) = valid[i - 1]; val (ix2, v2) = valid[i]
+            val denom = (candles.size - 1).coerceAtLeast(1).toFloat()
+            val x1 = left + (right - left) * (ix1 / denom); val x2 = left + (right - left) * (ix2 / denom)
+            drawLine(Color(0xFFB56BDB), Offset(x1, y(v1)), Offset(x2, y(v2)), 2.dp.toPx())
+        }
+    }
+}}
 }
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -256,7 +284,10 @@ fun SignalDeskV21() {
                     HorizontalDivider()
                     Text("EURUSD M1 CANDLE CHART", style = MaterialTheme.typography.titleSmall)
                     Text("Latest ${candleBars.size} historical OHLC candles • oldest to newest", style = MaterialTheme.typography.bodySmall)
+                    Text("Candles • EMA 9 (amber) • EMA 21 (blue)", style = MaterialTheme.typography.bodySmall)
                     CandleChart(candleBars)
+                    Text("RSI 14", style = MaterialTheme.typography.titleSmall)
+                    RsiChart(candleBars)
                     val latest = candleBars.last()
                     Text(String.format(Locale.US, "Latest O: %.5f  H: %.5f  L: %.5f  C: %.5f", latest.open, latest.high, latest.low, latest.close), style = MaterialTheme.typography.bodySmall)
                 }
