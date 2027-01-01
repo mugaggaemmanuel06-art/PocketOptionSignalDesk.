@@ -7,8 +7,9 @@ A small, read-only FastAPI service intended for deployment to Google Cloud Run.
 - `GET /health`: public liveness check.
 - `GET /ready`: reports whether server-side configuration exists (does not expose values).
 - `GET /api/account`: protected read-only account lookup using the Exness Trading API.
+- `GET /api/candles?instrument=EURUSD&count=30`: protected retrieval of genuine Exness M1 bid candles, returned oldest first.
 - No order, position-modification, transfer, or withdrawal endpoints exist.
-- Live tick streaming and Android integration are a later step; this service does not yet stream prices.
+- Live tick WebSocket streaming and Android integration are a later step; this endpoint retrieves completed historical candles, not a continuous live tick stream.
 
 ## Required server-side environment variables
 
