@@ -195,7 +195,7 @@ fun SignalDeskV21() {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("POCKET OPTION SIGNAL DESK", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text("Version 2.3", style = MaterialTheme.typography.headlineLarge)
+        Text("Version 2.5", style = MaterialTheme.typography.headlineLarge)
         Text("Offline signal journal • Demo-first testing")
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
@@ -487,15 +487,41 @@ fun analyze(values: List<Double>, pair: String = "Unknown"): Pair<String, String
     }
 
     val last = values.last()
+    val bullishTrend = fast > slow
+    val bearishTrend = fast < slow
+    val priceAboveAverages = last > fast && last > slow
+    val priceBelowAverages = last < fast && last < slow
+    val bullishMomentum = momentum in 55.0..68.0
+    val bearishMomentum = momentum in 32.0..45.0
+
+    // A candidate is shown only when trend, price position, and RSI all agree.
+    val callChecks = listOf(bullishTrend, priceAboveAverages, bullishMomentum).count { it }
+    val putChecks = listOf(bearishTrend, priceBelowAverages, bearishMomentum).count { it }
     val signal = when {
-        fast > slow && momentum in 52.0..68.0 -> "CALL candidate"
-        fast < slow && momentum in 32.0..48.0 -> "PUT candidate"
-        else -> "WAIT — no clear setup"
+        callChecks == 3 -> "CALL candidate — confirmed"
+        putChecks == 3 -> "PUT candidate — confirmed"
+        else -> "WAIT — confirmation incomplete"
     }
+    val trendText = when {
+        bullishTrend -> "Bullish (EMA 9 above EMA 21)"
+        bearishTrend -> "Bearish (EMA 9 below EMA 21)"
+        else -> "Neutral (EMAs equal)"
+    }
+    val priceText = when {
+        priceAboveAverages -> "Confirmed above both EMAs"
+        priceBelowAverages -> "Confirmed below both EMAs"
+        else -> "Not beyond both EMAs"
+    }
+    val momentumText = when {
+        bullishMomentum -> "Bullish RSI zone (55–68)"
+        bearishMomentum -> "Bearish RSI zone (32–45)"
+        else -> "RSI outside confirmation zones"
+    }
+    val strength = maxOf(callChecks, putChecks)
     val explanation = String.format(
         Locale.US,
-        "Pair: %s • Closes: %d • Last: %.5f\\nEMA 9: %.5f • EMA 21: %.5f • RSI 14: %.1f\\nThis experimental filter is not validated for profitability.",
-        pair, values.size, last, fast, slow, momentum
+        "Pair: %s • Closes: %d • Last: %.5f\\nEMA 9: %.5f • EMA 21: %.5f • RSI 14: %.1f\\nSignal confirmation: %d/3\\nTrend: %s\\nPrice position: %s\\nMomentum: %s\\nA CALL/PUT candidate requires all 3 checks to agree. Otherwise the engine returns WAIT. This experimental filter is not validated for profitability.",
+        pair, values.size, last, fast, slow, momentum, strength, trendText, priceText, momentumText
     )
     return signal to explanation
 }
