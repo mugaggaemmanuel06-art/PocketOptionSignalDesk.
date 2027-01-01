@@ -2,6 +2,8 @@ package com.example.pocketoptionsignals
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -10,11 +12,42 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.net.HttpURLConnection
+import java.net.URL
+
+private const val BACKEND_BASE_URL = "https://pocketdesk-backend.onrender.com"
+
+private fun backendGet(path: String, token: String, callback: (String) -> Unit) {
+    Thread {
+        val result = try {
+            val connection = (URL(BACKEND_BASE_URL + path).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 20000
+                readTimeout = 25000
+                instanceFollowRedirects = false
+                setRequestProperty("X-App-Token", token)
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() } ?: "No response body"
+                "HTTP $status\\n$body"
+            } finally {
+                connection.disconnect()
+            }
+        } catch (error: Exception) {
+            "Connection error: ${error.message ?: "Unable to reach PocketDesk backend"}"
+        }
+        Handler(Looper.getMainLooper()).post { callback(result) }
+    }.start()
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,6 +88,11 @@ fun SignalDeskV21() {
     var closes by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("WAIT") }
     var detail by remember { mutableStateOf("Enter 30 or more one-minute closing prices to test the analysis engine.") }
+    var appToken by remember { mutableStateOf("") }
+    var backendBusy by remember { mutableStateOf(false) }
+    var backendStatus by remember { mutableStateOf("Not tested") }
+    var accountResponse by remember { mutableStateOf("") }
+    var candleResponse by remember { mutableStateOf("") }
     val records = remember { mutableStateListOf<SignalRecord>().apply { addAll(loadSignalRecords(context)) } }
     val canSave = result.startsWith("CALL candidate") || result.startsWith("PUT candidate")
     val wins = records.count { it.outcome == "WIN" }
@@ -68,15 +106,67 @@ fun SignalDeskV21() {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("POCKET OPTION SIGNAL DESK", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text("Version 2.1", style = MaterialTheme.typography.headlineLarge)
+        Text("Version 2.2", style = MaterialTheme.typography.headlineLarge)
         Text("Offline signal journal • Demo-first testing")
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("EXNESS CONNECTION", style = MaterialTheme.typography.titleMedium)
-                Text("STATUS: LIVE FEED NOT CONNECTED", color = MaterialTheme.colorScheme.error)
-                Text("ACCOUNT MODE: DEMO TESTING")
-                Text("Your app is not receiving live prices yet. Cloud deployment is paused until billing is available. This version can still analyse prices you enter and save your test results on this phone.")
+                Text("BACKEND: $backendStatus", color = MaterialTheme.colorScheme.primary)
+                Text("ACCOUNT MODE: DEMO • READ-ONLY")
+                Text("Use the secure backend connection below to test account details and retrieve historical EURUSD one-minute candles. No orders can be placed.")
+            }
+        }
+
+        Card {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("EXNESS DEMO BACKEND TEST", style = MaterialTheme.typography.titleMedium)
+                Text("Enter your app access token. It is kept only in this screen's memory and is not saved in the app or sent to GitHub.")
+                OutlinedTextField(
+                    value = appToken,
+                    onValueChange = { appToken = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("PocketDesk app access token") },
+                    visualTransformation = PasswordVisualTransformation()
+                )
+                Button(
+                    onClick = {
+                        backendBusy = true
+                        backendStatus = "Testing account connection…"
+                        accountResponse = ""
+                        backendGet("/api/account", appToken) { response ->
+                            backendBusy = false
+                            accountResponse = response
+                            backendStatus = if (response.startsWith("HTTP 200")) "Account request successful" else "Account request needs attention"
+                        }
+                    },
+                    enabled = appToken.isNotBlank() && !backendBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (backendBusy) "PLEASE WAIT…" else "1. TEST EXNESS ACCOUNT DETAILS") }
+                if (accountResponse.isNotBlank()) {
+                    Text("ACCOUNT RESPONSE", style = MaterialTheme.typography.labelLarge)
+                    Text(accountResponse.take(2500), style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(
+                    onClick = {
+                        backendBusy = true
+                        backendStatus = "Downloading EURUSD M1 candles…"
+                        candleResponse = ""
+                        backendGet("/api/candles?instrument=EURUSD&count=30", appToken) { response ->
+                            backendBusy = false
+                            candleResponse = response
+                            backendStatus = if (response.startsWith("HTTP 200")) "Account and candle request successful" else "Candle request needs attention"
+                        }
+                    },
+                    enabled = appToken.isNotBlank() && !backendBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("2. FETCH 30 EURUSD M1 CANDLES") }
+                if (candleResponse.isNotBlank()) {
+                    Text("CANDLE RESPONSE", style = MaterialTheme.typography.labelLarge)
+                    Text(candleResponse.take(5000), style = MaterialTheme.typography.bodySmall)
+                }
+                Text("Read-only test only. Keep the token private. Do not share screenshots containing account details or the token.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
