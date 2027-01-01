@@ -396,20 +396,41 @@ fun ema(values: List<Double>, period: Int): Double {
 }
 
 fun rsi(values: List<Double>, period: Int = 14): Double {
-    if (values.size <= period) return Double.NaN
-    val changes = values.zipWithNext { previous, current -> current - previous }.takeLast(period)
-    val gains = changes.filter { it > 0.0 }.sum() / period
-    val losses = changes.filter { it < 0.0 }.sum() / period
-    if (losses == 0.0) return if (gains == 0.0) 50.0 else 100.0
-    val relativeStrength = gains / losses
-    return 100.0 - (100.0 / (1.0 + relativeStrength))
+    if (period <= 0 || values.size <= period) return Double.NaN
+    if (values.any { !it.isFinite() || it <= 0.0 }) return Double.NaN
+
+    // Wilder's RSI: losses are stored as positive magnitudes, never negative sums.
+    val changes = values.zipWithNext { previous, current -> current - previous }
+    var averageGain = changes.take(period).sumOf { change -> maxOf(change, 0.0) } / period
+    var averageLoss = changes.take(period).sumOf { change -> maxOf(-change, 0.0) } / period
+
+    for (change in changes.drop(period)) {
+        val gain = maxOf(change, 0.0)
+        val loss = maxOf(-change, 0.0)
+        averageGain = ((averageGain * (period - 1)) + gain) / period
+        averageLoss = ((averageLoss * (period - 1)) + loss) / period
+    }
+
+    if (averageLoss == 0.0) return if (averageGain == 0.0) 50.0 else 100.0
+    if (averageGain == 0.0) return 0.0
+
+    val relativeStrength = averageGain / averageLoss
+    return (100.0 - (100.0 / (1.0 + relativeStrength))).coerceIn(0.0, 100.0)
 }
 
 fun analyze(values: List<Double>, pair: String = "Unknown"): Pair<String, String> {
     if (values.size < 30) return "WAIT" to "Not enough data: provide at least 30 valid closing prices."
+    if (values.any { !it.isFinite() || it <= 0.0 }) {
+        return "WAIT" to "Invalid price data: all closing prices must be finite positive numbers, ordered oldest to newest."
+    }
+
     val fast = ema(values, 9)
     val slow = ema(values, 21)
-    val momentum = rsi(values)
+    val momentum = rsi(values, 14)
+    if (!fast.isFinite() || !slow.isFinite() || !momentum.isFinite() || momentum !in 0.0..100.0) {
+        return "WAIT" to "Indicator calculation is invalid. Check the candle data before analysing."
+    }
+
     val last = values.last()
     val signal = when {
         fast > slow && momentum in 52.0..68.0 -> "CALL candidate"
@@ -418,7 +439,7 @@ fun analyze(values: List<Double>, pair: String = "Unknown"): Pair<String, String
     }
     val explanation = String.format(
         Locale.US,
-        "Pair: %s • Closes: %d • Last: %.5f\nEMA 9: %.5f • EMA 21: %.5f • RSI 14: %.1f\nThis experimental filter is not validated for profitability.",
+        "Pair: %s • Closes: %d • Last: %.5f\\nEMA 9: %.5f • EMA 21: %.5f • RSI 14: %.1f\\nThis experimental filter is not validated for profitability.",
         pair, values.size, last, fast, slow, momentum
     )
     return signal to explanation
