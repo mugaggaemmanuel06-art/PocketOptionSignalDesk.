@@ -5,13 +5,14 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 
 app = FastAPI(title="Pocket Option Signal Desk Backend", version="0.1.0")
 
@@ -110,16 +111,15 @@ async def ready():
         "orders_enabled": False,
     }
 
-@app.get("/api/account")
-async def account(x_app_token: str | None = Header(default=None)):
-    require_app_access(x_app_token)
-    if not exness_configured():
-        raise HTTPException(status_code=503, detail="Exness API credentials are not configured")
+def validate_account_id() -> None:
     if not re.fullmatch(r"[1-9][0-9]*", ACCOUNT_ID) or int(ACCOUNT_ID) > 2**64 - 1:
         raise HTTPException(status_code=500, detail="Invalid configured account ID")
+
+
+async def resolve_access_point() -> str:
     try:
         gateway = base_url(DISCOVERY_URL)
-        signing_key()  # Validate key before making network requests.
+        signing_key()
     except Exception:
         raise HTTPException(status_code=500, detail="Backend Exness configuration is invalid")
 
@@ -132,6 +132,55 @@ async def account(x_app_token: str | None = Header(default=None)):
         access_point = ""
     if not access_point:
         raise HTTPException(status_code=502, detail="Exness host discovery returned no valid access point")
+    return access_point
 
+
+@app.get("/api/candles")
+async def candles(
+    instrument: str = Query(default="EURUSD", min_length=1, max_length=11),
+    count: int = Query(default=30, ge=1, le=1000),
+    x_app_token: str | None = Header(default=None),
+):
+    """Return genuine Exness one-minute bid candles, oldest first."""
+    require_app_access(x_app_token)
+    if not exness_configured():
+        raise HTTPException(status_code=503, detail="Exness API credentials are not configured")
+    validate_account_id()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,11}", instrument):
+        raise HTTPException(status_code=400, detail="Invalid instrument symbol")
+
+    access_point = await resolve_access_point()
+    # Start on a minute boundary far enough back to request completed M1 candles.
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    from_time = (now - timedelta(minutes=count + 2)).isoformat().replace("+00:00", "Z")
+    query = urlencode({
+        "instrument": instrument,
+        "timeframe": "M1",
+        "price_type": "bid",
+        "from": from_time,
+        "count": count,
+    })
+    candles_path = f"/v1/market-data/accounts/{ACCOUNT_ID}/candles?{query}"
+    data = await exness_get(access_point, candles_path)
+    values = data.get("candles")
+    if not isinstance(values, list):
+        raise HTTPException(status_code=502, detail="Exness returned an unexpected candle response")
+    return {
+        "instrument": instrument,
+        "timeframe": "M1",
+        "price_type": "bid",
+        "candles": values,
+        "count": len(values),
+        "source": "Exness Trading API",
+    }
+
+
+@app.get("/api/account")
+async def account(x_app_token: str | None = Header(default=None)):
+    require_app_access(x_app_token)
+    if not exness_configured():
+        raise HTTPException(status_code=503, detail="Exness API credentials are not configured")
+    validate_account_id()
+    access_point = await resolve_access_point()
     account_path = f"/v1/configuration/accounts/{ACCOUNT_ID}/account"
     return await exness_get(access_point, account_path)
