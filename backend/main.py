@@ -100,7 +100,7 @@ async def exness_get(host: str, path: str) -> dict:
         raise HTTPException(status_code=502, detail="Could not reach Exness API")
 
 
-LIVE_INSTRUMENT = validate_live_instrument = os.getenv("EXN_LIVE_INSTRUMENT", "EURUSD").strip().upper()
+LIVE_INSTRUMENT = os.getenv("EXN_LIVE_INSTRUMENT", "EURUSD").strip().upper()
 LIVE_TICK_MAX_AGE_SECONDS = 5
 live_tick_state = {"status": "disabled", "instrument": LIVE_INSTRUMENT, "last_tick": None, "last_error": None}
 live_tick_task: asyncio.Task | None = None
@@ -171,6 +171,7 @@ async def live_ticks_worker() -> None:
                         },
                         last_error=None,
                     )
+                live_tick_state.update(status="disconnected", last_error="Live price stream closed")
         except asyncio.CancelledError:
             raise
         except Exception:
