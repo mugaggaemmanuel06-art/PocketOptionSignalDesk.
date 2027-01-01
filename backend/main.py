@@ -187,3 +187,55 @@ async def account(x_app_token: str | None = Header(default=None)):
     access_point = await resolve_access_point()
     account_path = f"/v1/configuration/accounts/{ACCOUNT_ID}/account"
     return await exness_get(access_point, account_path)
+
+def validate_instrument(instrument: str) -> str:
+    value = instrument.strip().upper()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,11}", value):
+        raise HTTPException(status_code=400, detail="Invalid instrument symbol")
+    return value
+
+
+@app.get("/api/trading/snapshot")
+async def trading_snapshot(x_app_token: str | None = Header(default=None)):
+    """
+    Read the current Exness trading snapshot: account state, open positions,
+    and active orders. This endpoint is read-only and never submits orders.
+    """
+    require_app_access(x_app_token)
+    if not exness_configured():
+        raise HTTPException(status_code=503, detail="Exness API credentials are not configured")
+    validate_account_id()
+    access_point = await resolve_access_point()
+    path = f"/v1/trading/accounts/{ACCOUNT_ID}/snapshot"
+    snapshot = await exness_get(access_point, path)
+    return {
+        "account_id_configured": True,
+        "snapshot": snapshot,
+        "source": "Exness Trading API",
+        "read_only": True,
+    }
+
+
+@app.get("/api/instrument-conditions")
+async def instrument_conditions(
+    instrument: str = Query(default="EURUSD", min_length=1, max_length=11),
+    x_app_token: str | None = Header(default=None),
+):
+    """
+    Read Exness instrument trading conditions for validation and risk sizing.
+    No order is created or modified.
+    """
+    require_app_access(x_app_token)
+    if not exness_configured():
+        raise HTTPException(status_code=503, detail="Exness API credentials are not configured")
+    validate_account_id()
+    symbol = validate_instrument(instrument)
+    access_point = await resolve_access_point()
+    path = f"/v1/configuration/accounts/{ACCOUNT_ID}/instruments/{symbol}/conditions"
+    conditions = await exness_get(access_point, path)
+    return {
+        "instrument": symbol,
+        "conditions": conditions,
+        "source": "Exness Trading API",
+        "read_only": True,
+    }
