@@ -150,15 +150,18 @@ async def candles(
         raise HTTPException(status_code=400, detail="Invalid instrument symbol")
 
     access_point = await resolve_access_point()
-    # Start on a minute boundary far enough back to request completed M1 candles.
+    # Anchor at the current minute and use a negative count to request the
+    # latest completed candles backwards in time. A positive count from a
+    # recent timestamp returns only candles after that timestamp, which can
+    # be empty while the market is closed.
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-    from_time = (now - timedelta(minutes=count + 2)).isoformat().replace("+00:00", "Z")
+    from_time = now.isoformat().replace("+00:00", "Z")
     query = urlencode({
         "instrument": instrument,
         "timeframe": "M1",
         "price_type": "bid",
         "from": from_time,
-        "count": count,
+        "count": -count,
     })
     candles_path = f"/v1/market-data/accounts/{ACCOUNT_ID}/candles?{query}"
     data = await exness_get(access_point, candles_path)
