@@ -133,8 +133,8 @@ private fun RsiChart(candles: List<CandleBar>) {
             drawLine(Color(0xFFB56BDB), Offset(x1, y(v1)), Offset(x2, y(v2)), 2.dp.toPx())
         }
     }
-}}
 }
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
