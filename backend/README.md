@@ -1,6 +1,6 @@
 # Pocket Option Signal Desk backend
 
-A small, read-only FastAPI service intended for deployment to Google Cloud Run.
+A small, read-only FastAPI service intended for deployment to Render or Google Cloud Run.
 
 ## Current scope
 
@@ -8,6 +8,8 @@ A small, read-only FastAPI service intended for deployment to Google Cloud Run.
 - `GET /ready`: reports whether server-side configuration exists (does not expose values).
 - `GET /api/account`: protected read-only account lookup using the Exness Trading API.
 - `GET /api/candles?instrument=EURUSD&count=30`: protected retrieval of genuine Exness M1 bid candles, returned oldest first.
+- `GET /api/trading/snapshot`: protected, read-only account state, open positions, and active orders snapshot.
+- `GET /api/instrument-conditions?instrument=EURUSD`: protected, read-only instrument trading conditions for future risk validation.
 - No order, position-modification, transfer, or withdrawal endpoints exist.
 - Live tick WebSocket streaming and Android integration are a later step; this endpoint retrieves completed historical candles, not a continuous live tick stream.
 
