@@ -181,6 +181,10 @@ fun SignalDeskV21() {
     var liveTickStatus by remember { mutableStateOf("Live monitor stopped.") }
     var backendStatus by remember { mutableStateOf("Not tested") }
     var accountResponse by remember { mutableStateOf("") }
+    var tradingSnapshotResponse by remember { mutableStateOf("") }
+    var snapshotBusy by remember { mutableStateOf(false) }
+    var plannedBalance by remember { mutableStateOf("100.00") }
+    var riskPercent by remember { mutableStateOf("0.5") }
     var candleResponse by remember { mutableStateOf("") }
     var candleSummary by remember { mutableStateOf("No candle data loaded yet.") }
     var candleCount by remember { mutableIntStateOf(0) }
@@ -310,8 +314,8 @@ fun SignalDeskV21() {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("POCKET OPTION SIGNAL DESK", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text("Version 3.0", style = MaterialTheme.typography.headlineLarge)
-        Text("Live Exness tick monitor • Demo-first testing")
+        Text("Version 3.1", style = MaterialTheme.typography.headlineLarge)
+        Text("Exness account dashboard • Intelligent risk planning • Demo-first testing")
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -351,6 +355,23 @@ fun SignalDeskV21() {
                 if (accountResponse.isNotBlank()) {
                     Text("ACCOUNT RESPONSE", style = MaterialTheme.typography.labelLarge)
                     Text(accountResponse.take(2500), style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(
+                    onClick = {
+                        snapshotBusy = true
+                        tradingSnapshotResponse = ""
+                        backendGet("/api/trading/snapshot", appToken) { response ->
+                            snapshotBusy = false
+                            tradingSnapshotResponse = response
+                        }
+                    },
+                    enabled = appToken.isNotBlank() && !snapshotBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (snapshotBusy) "LOADING ACCOUNT SNAPSHOT…" else "3. REFRESH BALANCE & POSITIONS") }
+                if (tradingSnapshotResponse.isNotBlank()) {
+                    Text("EXNESS ACCOUNT & POSITIONS SNAPSHOT", style = MaterialTheme.typography.labelLarge)
+                    Text(tradingSnapshotResponse.take(6000), style = MaterialTheme.typography.bodySmall)
+                    Text("Snapshot is read-only. If Exness is unavailable, refresh later; no orders are sent.", style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedButton(
                     onClick = { requestCandles() },
@@ -534,21 +555,35 @@ fun SignalDeskV21() {
         }
 
         Card {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("RISK CONTROLS — DEMO", style = MaterialTheme.typography.titleMedium)
-                Text("Reference demo balance: $100")
-                Text("Maximum planned risk per test: 1% ($1)")
-                Text("No martingale. Pause testing after 2 consecutive losses. Aim to record at least 100 settled demo outcomes before evaluating the strategy.")
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("INTELLIGENT RISK PLANNER — DEMO", style = MaterialTheme.typography.titleMedium)
+                Text("Enter the account balance shown by Exness. This planner estimates a risk budget; it does not calculate a broker-valid lot size or place orders.")
+                OutlinedTextField(
+                    value = plannedBalance,
+                    onValueChange = { plannedBalance = it.filter { ch -> ch.isDigit() || ch == '.' }.take(12) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Account balance (account currency)") }
+                )
+                OutlinedTextField(
+                    value = riskPercent,
+                    onValueChange = { riskPercent = it.filter { ch -> ch.isDigit() || ch == '.' }.take(5) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Risk budget per trade (%)") }
+                )
+                val balanceValue = plannedBalance.toDoubleOrNull()
+                val percentValue = riskPercent.toDoubleOrNull()
+                val validPlan = balanceValue != null && balanceValue > 0.0 && percentValue != null && percentValue in 0.1..1.0
+                Text(if (validPlan) String.format(Locale.US, "Planned maximum loss budget: %.2f (%.2f%%)", balanceValue!! * percentValue!! / 100.0, percentValue) else "Enter a positive balance and risk between 0.1% and 1.0%.")
+                Text("Conservative guardrails: maximum 2 simultaneous positions; pause after 2 consecutive losses; no martingale.")
+                Text("This is a planning estimate only. Actual volume must use Exness contract size, tick value, margin and stop-distance rules before any future order feature.", style = MaterialTheme.typography.bodySmall)
             }
         }
 
         Card {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("WHAT IS NOT CONNECTED YET", style = MaterialTheme.typography.titleMedium)
-                Text("• Exness account balance and positions")
-                Text("• Push notifications")
-                Text("• Order placement or automatic trading")
-                Text("The live-price monitor is now connected to the protected backend cache when enabled. Account balance/positions, push notifications and order placement are still pending. Historical candle analysis remains available above. No orders can be placed. Never paste your Exness password, API secret, or private signing key into this app or GitHub.")
+                Text("NEXT DEVELOPMENT STAGE", style = MaterialTheme.typography.titleMedium)
+                Text("Push notifications and automatic demo order execution are not included in Version 3.1. They require separate implementation, broker permission checks, instrument-specific sizing validation and controlled demo testing.")
+                Text("Never paste your Exness password, API secret, or private signing key into this app or GitHub.")
             }
         }
 
