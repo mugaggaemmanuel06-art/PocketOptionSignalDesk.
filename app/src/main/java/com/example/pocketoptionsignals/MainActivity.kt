@@ -176,6 +176,9 @@ fun SignalDeskV21() {
     var detail by remember { mutableStateOf("Enter 30 or more one-minute closing prices to test the analysis engine.") }
     var appToken by remember { mutableStateOf("") }
     var backendBusy by remember { mutableStateOf(false) }
+    var liveTickEnabled by remember { mutableStateOf(false) }
+    var liveTickDisplay by remember { mutableStateOf("No live price received yet.") }
+    var liveTickStatus by remember { mutableStateOf("Live monitor stopped.") }
     var backendStatus by remember { mutableStateOf("Not tested") }
     var accountResponse by remember { mutableStateOf("") }
     var candleResponse by remember { mutableStateOf("") }
@@ -263,13 +266,52 @@ fun SignalDeskV21() {
         }
     }
 
+    LaunchedEffect(liveTickEnabled, appToken, pair) {
+        if (liveTickEnabled && appToken.isNotBlank()) {
+            val instrument = pair.trim().uppercase(Locale.US).replace("/", "")
+            liveTickStatus = "Connecting to the Exness live-price cache…"
+            while (true) {
+                backendGet("/api/live-tick?instrument=$instrument", appToken) { response ->
+                    if (response.startsWith("HTTP 200")) {
+                        try {
+                            val root = JSONObject(response.substringAfter("\\n", ""))
+                            val tick = root.optJSONObject("tick")
+                            if (root.optBoolean("fresh", false) && tick != null) {
+                                val bid = tick.optDouble("bid", Double.NaN)
+                                val ask = tick.optDouble("ask", Double.NaN)
+                                val spread = tick.optDouble("spread", Double.NaN)
+                                if (bid.isFinite() && ask.isFinite() && spread.isFinite()) {
+                                    liveTickDisplay = String.format(Locale.US, "BID %.5f  •  ASK %.5f  •  SPREAD %.5f", bid, ask, spread)
+                                    liveTickStatus = "LIVE • Fresh within ${root.optInt("max_age_seconds", 5)} seconds"
+                                } else {
+                                    liveTickDisplay = "No valid price received."
+                                    liveTickStatus = "Price response was invalid."
+                                }
+                            } else {
+                                liveTickDisplay = "No fresh price available."
+                                liveTickStatus = "Waiting for a new Exness tick • stale prices are hidden."
+                            }
+                        } catch (error: Exception) {
+                            liveTickDisplay = "No live price available."
+                            liveTickStatus = "Could not read the live-price response."
+                        }
+                    } else {
+                        liveTickDisplay = "No live price available."
+                        liveTickStatus = response.substringBefore("\\n").take(180)
+                    }
+                }
+                kotlinx.coroutines.delay(2_000)
+            }
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("POCKET OPTION SIGNAL DESK", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text("Version 2.6", style = MaterialTheme.typography.headlineLarge)
-        Text("Offline signal journal • Demo-first testing")
+        Text("Version 3.0", style = MaterialTheme.typography.headlineLarge)
+        Text("Live Exness tick monitor • Demo-first testing")
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -354,6 +396,27 @@ fun SignalDeskV21() {
                     Text(candleResponse.take(5000), style = MaterialTheme.typography.bodySmall)
                 }
                 Text("Read-only test only. Keep the token private. Do not share screenshots containing account details or the token.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        Card {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("LIVE EXNESS PRICE STREAM", style = MaterialTheme.typography.titleMedium)
+                Text("Instrument: ${pair.trim().uppercase(Locale.US).replace("/", "")}", style = MaterialTheme.typography.bodySmall)
+                Text(liveTickDisplay, style = MaterialTheme.typography.titleMedium)
+                Text(liveTickStatus, style = MaterialTheme.typography.bodySmall, color = if (liveTickStatus.startsWith("LIVE")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(
+                    onClick = {
+                        liveTickEnabled = !liveTickEnabled
+                        if (!liveTickEnabled) {
+                            liveTickDisplay = "Live price monitor stopped."
+                            liveTickStatus = "Live monitor stopped."
+                        }
+                    },
+                    enabled = appToken.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (liveTickEnabled) "STOP LIVE PRICE MONITOR" else "START LIVE PRICE MONITOR") }
+                Text("The Android app checks the protected backend cache every 2 seconds. The backend only labels ticks live when they are no more than 5 seconds old. This monitor is read-only and cannot place trades.", style = MaterialTheme.typography.bodySmall)
             }
         }
 
@@ -482,11 +545,10 @@ fun SignalDeskV21() {
         Card {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("WHAT IS NOT CONNECTED YET", style = MaterialTheme.typography.titleMedium)
-                Text("• Live Exness price streaming")
                 Text("• Exness account balance and positions")
                 Text("• Push notifications")
                 Text("• Order placement or automatic trading")
-                Text("Live streaming, balance/positions, notifications and order placement are not implemented in this version. Historical candle retrieval is tested separately above. No orders can be placed. Never paste your Exness password, API secret, or private signing key into this app or GitHub.")
+                Text("The live-price monitor is now connected to the protected backend cache when enabled. Account balance/positions, push notifications and order placement are still pending. Historical candle analysis remains available above. No orders can be placed. Never paste your Exness password, API secret, or private signing key into this app or GitHub.")
             }
         }
 
