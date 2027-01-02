@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -13,6 +14,7 @@ import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, Header, HTTPException, Query
+import websockets
 
 app = FastAPI(title="Pocket Option Signal Desk Backend", version="0.1.0")
 
@@ -96,6 +98,102 @@ async def exness_get(host: str, path: str) -> dict:
         raise
     except Exception:
         raise HTTPException(status_code=502, detail="Could not reach Exness API")
+
+
+LIVE_INSTRUMENT = os.getenv("EXN_LIVE_INSTRUMENT", "EURUSD").strip().upper()
+LIVE_TICK_MAX_AGE_SECONDS = 5
+live_tick_state = {"status": "disabled", "instrument": LIVE_INSTRUMENT, "last_tick": None, "last_error": None}
+live_tick_task: asyncio.Task | None = None
+
+def signed_websocket_headers(path: str) -> dict:
+    # Exness requires the WebSocket HTTP handshake to be signed as GET.
+    return signed_get_headers(path)
+
+async def live_ticks_worker() -> None:
+    delay = 1
+    while True:
+        try:
+            if not exness_configured():
+                live_tick_state.update(status="disabled", last_error="Exness credentials are not configured")
+                await asyncio.sleep(15)
+                continue
+            validate_account_id()
+            access_point = await resolve_access_point()
+            path = f"/v1/server-events/accounts/{ACCOUNT_ID}/ws/ticks"
+            uri = access_point.replace("https://", "wss://", 1) + path
+            headers = signed_websocket_headers(path)
+            live_tick_state.update(status="connecting", last_error=None)
+            async with websockets.connect(
+                uri,
+                additional_headers=headers,
+                subprotocols=["exness-ws-protocol"],
+                open_timeout=10,
+                ping_interval=20,
+                ping_timeout=20,
+                max_size=1024 * 1024,
+            ) as ws:
+                await ws.send(json.dumps({
+                    "id": "pocketdesk-live-ticks",
+                    "subscribe": {
+                        "event": "ticks",
+                        "instruments": [LIVE_INSTRUMENT],
+                        "send-last-ticks-on-subscribe": True,
+                    },
+                }))
+                live_tick_state.update(status="connected", last_error=None)
+                delay = 1
+                async for raw in ws:
+                    try:
+                        message = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(message, dict):
+                        continue
+                    symbol = str(message.get("instrument", "")).upper()
+                    try:
+                        bid = float(message.get("bid"))
+                        ask = float(message.get("ask"))
+                    except (TypeError, ValueError):
+                        continue
+                    if symbol != LIVE_INSTRUMENT or not (0 < bid <= ask < float("inf")):
+                        continue
+                    received_at = datetime.now(timezone.utc)
+                    live_tick_state.update(
+                        status="connected",
+                        last_tick={
+                            "instrument": symbol,
+                            "bid": bid,
+                            "ask": ask,
+                            "mid": (bid + ask) / 2,
+                            "spread": ask - bid,
+                            "timestamp": message.get("timestamp"),
+                            "received_at": received_at.isoformat(),
+                        },
+                        last_error=None,
+                    )
+                live_tick_state.update(status="disconnected", last_error="Live price stream closed")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Do not expose exception strings that could contain request metadata.
+            live_tick_state.update(status="disconnected", last_error="Live price stream unavailable")
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 30)
+
+@app.on_event("startup")
+async def start_live_tick_worker():
+    global live_tick_task
+    live_tick_task = asyncio.create_task(live_ticks_worker())
+
+@app.on_event("shutdown")
+async def stop_live_tick_worker():
+    if live_tick_task:
+        live_tick_task.cancel()
+        try:
+            await live_tick_task
+        except asyncio.CancelledError:
+            pass
+
 
 @app.get("/health")
 async def health():
@@ -187,3 +285,88 @@ async def account(x_app_token: str | None = Header(default=None)):
     access_point = await resolve_access_point()
     account_path = f"/v1/configuration/accounts/{ACCOUNT_ID}/account"
     return await exness_get(access_point, account_path)
+
+def validate_instrument(instrument: str) -> str:
+    value = instrument.strip().upper()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,11}", value):
+        raise HTTPException(status_code=400, detail="Invalid instrument symbol")
+    return value
+
+
+
+@app.get("/api/live-tick")
+async def live_tick(
+    instrument: str = Query(default="EURUSD", min_length=1, max_length=11),
+    x_app_token: str | None = Header(default=None),
+):
+    """Return the latest cached live Exness tick; stale data is never marked live."""
+    require_app_access(x_app_token)
+    symbol = validate_instrument(instrument)
+    if symbol != LIVE_INSTRUMENT:
+        raise HTTPException(status_code=400, detail=f"Live stream is configured for {LIVE_INSTRUMENT}")
+    tick = live_tick_state.get("last_tick")
+    age_seconds = None
+    fresh = False
+    if tick:
+        try:
+            received = datetime.fromisoformat(tick["received_at"])
+            age_seconds = max(0.0, (datetime.now(timezone.utc) - received).total_seconds())
+            fresh = age_seconds <= LIVE_TICK_MAX_AGE_SECONDS
+        except (KeyError, TypeError, ValueError):
+            fresh = False
+    return {
+        "instrument": symbol,
+        "status": "live" if fresh else live_tick_state["status"],
+        "connected": live_tick_state["status"] == "connected",
+        "fresh": fresh,
+        "max_age_seconds": LIVE_TICK_MAX_AGE_SECONDS,
+        "age_seconds": age_seconds,
+        "tick": tick if fresh else None,
+        "read_only": True,
+    }
+
+
+@app.get("/api/trading/snapshot")
+async def trading_snapshot(x_app_token: str | None = Header(default=None)):
+    """
+    Read the current Exness trading snapshot: account state, open positions,
+    and active orders. This endpoint is read-only and never submits orders.
+    """
+    require_app_access(x_app_token)
+    if not exness_configured():
+        raise HTTPException(status_code=503, detail="Exness API credentials are not configured")
+    validate_account_id()
+    access_point = await resolve_access_point()
+    path = f"/v1/trading/accounts/{ACCOUNT_ID}/snapshot"
+    snapshot = await exness_get(access_point, path)
+    return {
+        "account_id_configured": True,
+        "snapshot": snapshot,
+        "source": "Exness Trading API",
+        "read_only": True,
+    }
+
+
+@app.get("/api/instrument-conditions")
+async def instrument_conditions(
+    instrument: str = Query(default="EURUSD", min_length=1, max_length=11),
+    x_app_token: str | None = Header(default=None),
+):
+    """
+    Read Exness instrument trading conditions for validation and risk sizing.
+    No order is created or modified.
+    """
+    require_app_access(x_app_token)
+    if not exness_configured():
+        raise HTTPException(status_code=503, detail="Exness API credentials are not configured")
+    validate_account_id()
+    symbol = validate_instrument(instrument)
+    access_point = await resolve_access_point()
+    path = f"/v1/configuration/accounts/{ACCOUNT_ID}/instruments/{symbol}/conditions"
+    conditions = await exness_get(access_point, path)
+    return {
+        "instrument": symbol,
+        "conditions": conditions,
+        "source": "Exness Trading API",
+        "read_only": True,
+    }

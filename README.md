@@ -29,3 +29,26 @@ The workflow builds a debug APK. Android may show an install warning because it 
 - Package: `com.example.pocketoptionsignals`
 - Version: `0.1`
 - Minimum Android: 6.0 (API 23)
+
+## Exness backend (Version 2.6 / Version 3.0 foundation)
+
+The FastAPI backend can be configured with Exness Trading API credentials stored as Render environment variables. Keep the private signing key and API key on the server; never put them in Android source code or commit them to GitHub.
+
+Protected endpoints use the `X-App-Token` request header:
+
+- `GET /api/account` — account configuration details.
+- `GET /api/candles?instrument=EURUSD&count=30` — historical M1 bid candles.
+- `GET /api/trading/snapshot` — current account trading snapshot, including open positions and active orders.
+- `GET /api/instrument-conditions?instrument=EURUSD` — instrument volume, precision and trading constraints.
+
+The two Version 3 foundation endpoints are read-only. They do not place, modify, or close orders. `/ready` continues to report `trading_mode=read-only` and `orders_enabled=false` until a separately reviewed trading implementation is completed and explicitly enabled.
+
+### Version 3 implementation sequence
+
+1. Confirm snapshot and instrument-condition responses against the connected Exness account.
+2. Add authenticated live tick and transaction-event streaming with reconnect and snapshot reconciliation.
+3. Add selectable DEMO and REAL account profiles with separate server-side credentials/account IDs.
+4. Add risk validation, manual order workflow, execution confirmation, and emergency stop.
+5. Add automatic strategy execution only after the preceding controls are tested.
+
+Real-account execution must remain disabled by default. An API acknowledgement is not proof of execution; the backend must reconcile the final Exness transaction event and current snapshot.
